@@ -1,0 +1,218 @@
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 9dd4d84..81f274a 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -17,5 +17,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
+ doctest = false
+ 
++[[bin]]
++name = "cc-switch-proxy"
++path = "src/bin/cc-switch-proxy.rs"
++
+ [features]
+ default = []
+ test-hooks = []
+diff --git a/src-tauri/src/bin/cc-switch-proxy.rs b/src-tauri/src/bin/cc-switch-proxy.rs
+new file mode 100644
+index 0000000..5eae784
+--- /dev/null
++++ b/src-tauri/src/bin/cc-switch-proxy.rs
+@@ -0,0 +1,198 @@
++use serde::Serialize;
++use std::env;
++
++const PROXY_VERSION: &str = "0.1.0";
++const CC_SWITCH_VERSION: &str = env!("CARGO_PKG_VERSION");
++const BUILD_TIME: Option<&str> = option_env!("CC_SWITCH_PROXY_BUILD_TIME");
++const BUILD_COMMIT: Option<&str> = option_env!("CC_SWITCH_PROXY_GIT_COMMIT");
++
++// Keep this include pointed at the upstream Codex provider catalog. If upstream
++// moves or removes the catalog, this bootstrap target should fail at compile
++// time instead of silently returning an empty capability surface.
++const CODEX_PROVIDER_PRESETS_TS: &str =
++    include_str!("../../../src/config/codexProviderPresets.ts");
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct VersionReport {
++    schema_version: u32,
++    cc_switch: CcSwitchInfo,
++    proxy: ProxyInfo,
++    client: ClientInfo,
++    reasoning: ReasoningInfo,
++    provider_catalog: ProviderCatalogInfo,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct CcSwitchInfo {
++    version: &'static str,
++    commit: &'static str,
++    build_time: &'static str,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProxyInfo {
++    name: &'static str,
++    version: &'static str,
++    clients: &'static [&'static str],
++    status: &'static str,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ClientInfo {
++    codex: CodexClientInfo,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct CodexClientInfo {
++    wire_api: &'static str,
++    config_provider_id: &'static str,
++    base_url_template: &'static str,
++    config_keys: &'static [&'static str],
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ReasoningInfo {
++    kinds: &'static [&'static str],
++    canonical_values: &'static [&'static str],
++    codex_config_key: &'static str,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProviderCatalogInfo {
++    source: &'static str,
++    source_bytes: usize,
++    extraction_status: &'static str,
++    providers: Vec<ProviderSummary>,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProviderSummary {
++    id: &'static str,
++    name: &'static str,
++    api_format: &'static str,
++    default_model: Option<&'static str>,
++    models: Vec<ModelSummary>,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ModelSummary {
++    id: &'static str,
++    display_name: &'static str,
++    reasoning: ModelReasoningSummary,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ModelReasoningSummary {
++    kind: &'static str,
++    default: Option<&'static str>,
++    options: &'static [&'static str],
++    effective_level: bool,
++}
++
++fn main() {
++    let args: Vec<String> = env::args().skip(1).collect();
++
++    if has_flag(&args, "--help") || has_flag(&args, "-h") {
++        print_help();
++        return;
++    }
++
++    if has_flag(&args, "--version") || has_flag(&args, "--json") {
++        let report = version_report();
++        if has_flag(&args, "--json") {
++            print_json(&report);
++        } else {
++            print_plain(&report);
++        }
++        return;
++    }
++
++    eprintln!(
++        "cc-switch-proxy bootstrap target compiled, but proxy runtime startup is not implemented yet."
++    );
++    eprintln!("Run `cc-switch-proxy --version --json` to inspect the current capability schema.");
++    std::process::exit(2);
++}
++
++fn has_flag(args: &[String], flag: &str) -> bool {
++    args.iter().any(|arg| arg == flag)
++}
++
++fn version_report() -> VersionReport {
++    VersionReport {
++        schema_version: 1,
++        cc_switch: CcSwitchInfo {
++            version: CC_SWITCH_VERSION,
++            commit: BUILD_COMMIT.unwrap_or("unknown"),
++            build_time: BUILD_TIME.unwrap_or("unknown"),
++        },
++        proxy: ProxyInfo {
++            name: "cc-switch-proxy",
++            version: PROXY_VERSION,
++            clients: &["codex"],
++            status: "bootstrap",
++        },
++        client: ClientInfo {
++            codex: CodexClientInfo {
++                wire_api: "responses",
++                config_provider_id: "cc-switch-proxy",
++                base_url_template: "http://127.0.0.1:{port}/v1",
++                config_keys: &["model", "model_provider", "model_reasoning_effort"],
++            },
++        },
++        reasoning: ReasoningInfo {
++            kinds: &["none", "toggle", "effort"],
++            canonical_values: &["off", "minimal", "low", "medium", "high", "xhigh"],
++            codex_config_key: "model_reasoning_effort",
++        },
++        provider_catalog: ProviderCatalogInfo {
++            source: "src/config/codexProviderPresets.ts",
++            source_bytes: CODEX_PROVIDER_PRESETS_TS.len(),
++            extraction_status: "not_implemented",
++            providers: Vec::new(),
++        },
++    }
++}
++
++fn print_json(report: &VersionReport) {
++    match serde_json::to_string_pretty(report) {
++        Ok(json) => println!("{json}"),
++        Err(error) => {
++            eprintln!("failed to serialize version report: {error}");
++            std::process::exit(1);
++        }
++    }
++}
++
++fn print_plain(report: &VersionReport) {
++    println!("{} {}", report.proxy.name, report.proxy.version);
++    println!("cc-switch {}", report.cc_switch.version);
++    println!("build_time {}", report.cc_switch.build_time);
++    println!("commit {}", report.cc_switch.commit);
++    println!("clients {}", report.proxy.clients.join(","));
++    println!(
++        "provider_catalog {} ({}, {} bytes)",
++        report.provider_catalog.source,
++        report.provider_catalog.extraction_status,
++        report.provider_catalog.source_bytes
++    );
++}
++
++fn print_help() {
++    println!("cc-switch-proxy");
++    println!();
++    println!("Usage:");
++    println!("  cc-switch-proxy --version [--json]");
++    println!();
++    println!("The current target is a bootstrap binary. Proxy runtime startup will be wired in a later patch.");
++}
