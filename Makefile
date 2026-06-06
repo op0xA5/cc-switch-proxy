@@ -6,8 +6,10 @@ TARGET ?= release
 
 CARGO_MANIFEST := $(CC_SWITCH_DIR)/src-tauri/Cargo.toml
 CC_SWITCH_PROXY_BIN := $(CC_SWITCH_DIR)/src-tauri/target/$(TARGET)/cc-switch-proxy
+PROVIDER_CATALOG := $(CC_SWITCH_DIR)/src-tauri/src/bin/cc-switch-proxy-provider-catalog.json
+PATCH_STAMP_DIR := $(CC_SWITCH_DIR)/.cc-switch-proxy-patches
 
-.PHONY: all source patch build clean distclean print-version
+.PHONY: all source patch catalog build clean distclean print-version
 
 all: build
 
@@ -24,18 +26,25 @@ source:
 	@git -C "$(CC_SWITCH_DIR)" rev-parse --verify HEAD >/dev/null
 
 patch: source
-	@if [ -f "$(CC_SWITCH_DIR)/.cc-switch-proxy-patched" ]; then \
-		echo "Patches already applied"; \
-	else \
-		set -e; \
-		for patch in $(PATCH_DIR)/*.patch; do \
+	@set -e; \
+	mkdir -p "$(PATCH_STAMP_DIR)"; \
+	for patch in $(PATCH_DIR)/*.patch; do \
+		stamp="$(PATCH_STAMP_DIR)/$$(basename "$$patch").applied"; \
+		if [ -f "$$stamp" ]; then \
+			echo "Patch already applied: $$patch"; \
+		else \
 			echo "Applying $$patch"; \
 			git -C "$(CC_SWITCH_DIR)" apply "../$$patch"; \
-		done; \
-		touch "$(CC_SWITCH_DIR)/.cc-switch-proxy-patched"; \
-	fi
+			touch "$$stamp"; \
+		fi; \
+	done
 
-build: patch
+catalog: patch
+	@node scripts/extract-codex-provider-catalog.mjs \
+		"$(CC_SWITCH_DIR)/src/config/codexProviderPresets.ts" \
+		"$(PROVIDER_CATALOG)"
+
+build: catalog
 	@echo "Building cc-switch-proxy"
 	@CC_SWITCH_PROXY_BUILD_TIME="$$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 	CC_SWITCH_PROXY_GIT_COMMIT="$$(git -C "$(CC_SWITCH_DIR)" rev-parse --short HEAD)" \

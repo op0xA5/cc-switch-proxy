@@ -1,0 +1,204 @@
+diff --git a/src-tauri/src/bin/cc-switch-proxy-provider-catalog.json b/src-tauri/src/bin/cc-switch-proxy-provider-catalog.json
+new file mode 100644
+index 0000000..b8dae23
+--- /dev/null
++++ b/src-tauri/src/bin/cc-switch-proxy-provider-catalog.json
+@@ -0,0 +1,29 @@
++{
++  "generatedAt": "bootstrap",
++  "source": "src/config/codexProviderPresets.ts",
++  "sourceBytes": 0,
++  "providerCount": 1,
++  "providers": [
++    {
++      "id": "bootstrap",
++      "name": "Bootstrap placeholder",
++      "category": "bootstrap",
++      "apiFormat": "openai_responses",
++      "baseUrl": null,
++      "defaultModel": "gpt-5.5",
++      "models": [
++        {
++          "id": "gpt-5.5",
++          "displayName": "GPT-5.5",
++          "reasoning": {
++            "kind": "effort",
++            "default": "high",
++            "options": ["minimal", "low", "medium", "high", "xhigh"],
++            "effectiveLevel": true
++          }
++        }
++      ],
++      "ccSwitchReasoning": null
++    }
++  ]
++}
+diff --git a/src-tauri/src/bin/cc-switch-proxy.rs b/src-tauri/src/bin/cc-switch-proxy.rs
+index 5eae784..fb9edeb 100644
+--- a/src-tauri/src/bin/cc-switch-proxy.rs
++++ b/src-tauri/src/bin/cc-switch-proxy.rs
+@@ -1,4 +1,5 @@
+ use serde::Serialize;
++use serde_json::Value;
+ use std::env;
+ 
+ const PROXY_VERSION: &str = "0.1.0";
+@@ -6,11 +7,7 @@ const CC_SWITCH_VERSION: &str = env!("CARGO_PKG_VERSION");
+ const BUILD_TIME: Option<&str> = option_env!("CC_SWITCH_PROXY_BUILD_TIME");
+ const BUILD_COMMIT: Option<&str> = option_env!("CC_SWITCH_PROXY_GIT_COMMIT");
+ 
+-// Keep this include pointed at the upstream Codex provider catalog. If upstream
+-// moves or removes the catalog, this bootstrap target should fail at compile
+-// time instead of silently returning an empty capability surface.
+-const CODEX_PROVIDER_PRESETS_TS: &str =
+-    include_str!("../../../src/config/codexProviderPresets.ts");
++const PROVIDER_CATALOG_JSON: &str = include_str!("cc-switch-proxy-provider-catalog.json");
+ 
+ #[derive(Debug, Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -20,7 +17,7 @@ struct VersionReport {
+     proxy: ProxyInfo,
+     client: ClientInfo,
+     reasoning: ReasoningInfo,
+-    provider_catalog: ProviderCatalogInfo,
++    provider_catalog: Value,
+ }
+ 
+ #[derive(Debug, Serialize)]
+@@ -63,42 +60,6 @@ struct ReasoningInfo {
+     codex_config_key: &'static str,
+ }
+ 
+-#[derive(Debug, Serialize)]
+-#[serde(rename_all = "camelCase")]
+-struct ProviderCatalogInfo {
+-    source: &'static str,
+-    source_bytes: usize,
+-    extraction_status: &'static str,
+-    providers: Vec<ProviderSummary>,
+-}
+-
+-#[derive(Debug, Serialize)]
+-#[serde(rename_all = "camelCase")]
+-struct ProviderSummary {
+-    id: &'static str,
+-    name: &'static str,
+-    api_format: &'static str,
+-    default_model: Option<&'static str>,
+-    models: Vec<ModelSummary>,
+-}
+-
+-#[derive(Debug, Serialize)]
+-#[serde(rename_all = "camelCase")]
+-struct ModelSummary {
+-    id: &'static str,
+-    display_name: &'static str,
+-    reasoning: ModelReasoningSummary,
+-}
+-
+-#[derive(Debug, Serialize)]
+-#[serde(rename_all = "camelCase")]
+-struct ModelReasoningSummary {
+-    kind: &'static str,
+-    default: Option<&'static str>,
+-    options: &'static [&'static str],
+-    effective_level: bool,
+-}
+-
+ fn main() {
+     let args: Vec<String> = env::args().skip(1).collect();
+ 
+@@ -108,7 +69,13 @@ fn main() {
+     }
+ 
+     if has_flag(&args, "--version") || has_flag(&args, "--json") {
+-        let report = version_report();
++        let report = match version_report() {
++            Ok(report) => report,
++            Err(error) => {
++                eprintln!("{error}");
++                std::process::exit(1);
++            }
++        };
+         if has_flag(&args, "--json") {
+             print_json(&report);
+         } else {
+@@ -128,8 +95,8 @@ fn has_flag(args: &[String], flag: &str) -> bool {
+     args.iter().any(|arg| arg == flag)
+ }
+ 
+-fn version_report() -> VersionReport {
+-    VersionReport {
++fn version_report() -> Result<VersionReport, String> {
++    Ok(VersionReport {
+         schema_version: 1,
+         cc_switch: CcSwitchInfo {
+             version: CC_SWITCH_VERSION,
+@@ -155,13 +122,8 @@ fn version_report() -> VersionReport {
+             canonical_values: &["off", "minimal", "low", "medium", "high", "xhigh"],
+             codex_config_key: "model_reasoning_effort",
+         },
+-        provider_catalog: ProviderCatalogInfo {
+-            source: "src/config/codexProviderPresets.ts",
+-            source_bytes: CODEX_PROVIDER_PRESETS_TS.len(),
+-            extraction_status: "not_implemented",
+-            providers: Vec::new(),
+-        },
+-    }
++        provider_catalog: provider_catalog()?,
++    })
+ }
+ 
+ fn print_json(report: &VersionReport) {
+@@ -175,17 +137,28 @@ fn print_json(report: &VersionReport) {
+ }
+ 
+ fn print_plain(report: &VersionReport) {
++    let provider_count = report
++        .provider_catalog
++        .get("providerCount")
++        .and_then(Value::as_u64)
++        .unwrap_or(0);
++    let source = report
++        .provider_catalog
++        .get("source")
++        .and_then(Value::as_str)
++        .unwrap_or("unknown");
++    let source_bytes = report
++        .provider_catalog
++        .get("sourceBytes")
++        .and_then(Value::as_u64)
++        .unwrap_or(0);
++
+     println!("{} {}", report.proxy.name, report.proxy.version);
+     println!("cc-switch {}", report.cc_switch.version);
+     println!("build_time {}", report.cc_switch.build_time);
+     println!("commit {}", report.cc_switch.commit);
+     println!("clients {}", report.proxy.clients.join(","));
+-    println!(
+-        "provider_catalog {} ({}, {} bytes)",
+-        report.provider_catalog.source,
+-        report.provider_catalog.extraction_status,
+-        report.provider_catalog.source_bytes
+-    );
++    println!("provider_catalog {source} ({provider_count} providers, {source_bytes} bytes)");
+ }
+ 
+ fn print_help() {
+@@ -196,3 +169,16 @@ fn print_help() {
+     println!();
+     println!("The current target is a bootstrap binary. Proxy runtime startup will be wired in a later patch.");
+ }
++
++fn provider_catalog() -> Result<Value, String> {
++    let catalog: Value = serde_json::from_str(PROVIDER_CATALOG_JSON)
++        .map_err(|error| format!("failed to parse provider catalog JSON: {error}"))?;
++    let provider_count = catalog
++        .get("providerCount")
++        .and_then(Value::as_u64)
++        .ok_or("provider catalog missing providerCount")?;
++    if provider_count == 0 {
++        return Err("provider catalog is empty".to_string());
++    }
++    Ok(catalog)
++}

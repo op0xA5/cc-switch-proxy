@@ -156,9 +156,13 @@ traditional version string. It should eventually include:
 }
 ```
 
-The initial bootstrap target may return the schema and static capability shape
-before provider extraction is implemented. The provider catalog should come
-from upstream cc-switch provider presets rather than a new local provider list.
+The provider catalog comes from upstream cc-switch provider presets rather than
+a new local provider list. `make build` runs
+`scripts/extract-codex-provider-catalog.mjs`, reads
+`src/config/codexProviderPresets.ts`, and writes a generated JSON file consumed
+by the Rust binary. This makes catalog extraction part of the build path: if
+the upstream preset shape changes enough that extraction fails, the build fails
+before producing a misleading binary.
 
 ## Reasoning Normalization
 
@@ -255,4 +259,3 @@ Desired direction:
 - Remove SQLite and unrelated Tauri dependencies from the headless path when
   practical.
 - Keep the desktop app behavior untouched.
-
