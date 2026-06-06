@@ -49,6 +49,7 @@ Current first-target arguments:
 --provider <provider-id>
 --model <model-id>
 --base-url <url>
+-v / --verbose
 --json
 --version
 ```
@@ -91,12 +92,16 @@ CC_SWITCH_PROXY_MODEL
 Rules:
 
 - `CC_SWITCH_PROXY_PROVIDER` is an environment fallback for `--provider`.
+  `CC_SWITCH_PROVIDER` is accepted as a shorter compatibility alias.
 - Cloud providers generally require `CC_SWITCH_PROXY_API_KEY`.
+  `CC_SWITCH_API_KEY` is accepted as a shorter compatibility alias.
 - Local or self-hosted OpenAI-compatible providers may not require an API key.
   If no API key is set, the proxy should omit the upstream `Authorization`
   header instead of sending an empty bearer token.
 - `CC_SWITCH_PROXY_BASE_URL` overrides the provider preset base URL.
+  `CC_SWITCH_BASE_URL` is accepted as a shorter compatibility alias.
 - `CC_SWITCH_PROXY_MODEL` overrides the model selected from CLI/preset.
+  `CC_SWITCH_MODEL` is accepted as a shorter compatibility alias.
 - The first implementation maps `CC_SWITCH_PROXY_API_KEY` into the generic
   fields upstream adapters already read: `apiKey`, `api_key`, and common
   `env` names such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
@@ -257,7 +262,13 @@ target `cc-switch-proxy` through patches. Current behavior:
 - `--version --json` returns schema/version/client/reasoning metadata and a
   generated `providerCatalog`.
 - Normal startup accepts `--listen`, `--provider`, `--model`, and `--base-url`,
-  plus the `CC_SWITCH_PROXY_*` environment fallbacks documented above.
+  plus the `CC_SWITCH_PROXY_*` and shorter `CC_SWITCH_*` environment fallbacks
+  documented above.
+- `-v`/`--verbose` initializes stderr logging at debug level. It prints
+  provider id/name, selected model, base URL, API format, configuration source,
+  and masked API key metadata. It also enables upstream proxy debug logs,
+  including request forwarding details such as endpoint rewrite and final
+  upstream URL.
 - The binary builds an in-memory provider database, sets the active Codex
   target, starts upstream `ProxyServer`, prints one startup JSON line with the
   actual bound port, then stays alive until the host terminates the process.

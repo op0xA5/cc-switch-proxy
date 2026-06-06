@@ -1,5 +1,5 @@
 diff --git a/src-tauri/src/bin/cc-switch-proxy.rs b/src-tauri/src/bin/cc-switch-proxy.rs
-index fb9edeb..a3882a5 100644
+index fb9edeb..ffbed9c 100644
 --- a/src-tauri/src/bin/cc-switch-proxy.rs
 +++ b/src-tauri/src/bin/cc-switch-proxy.rs
 @@ -1,6 +1,10 @@
@@ -15,7 +15,7 @@ index fb9edeb..a3882a5 100644
  
  const PROXY_VERSION: &str = "0.1.0";
  const CC_SWITCH_VERSION: &str = env!("CARGO_PKG_VERSION");
-@@ -9,6 +13,44 @@ const BUILD_COMMIT: Option<&str> = option_env!("CC_SWITCH_PROXY_GIT_COMMIT");
+@@ -9,6 +13,49 @@ const BUILD_COMMIT: Option<&str> = option_env!("CC_SWITCH_PROXY_GIT_COMMIT");
  
  const PROVIDER_CATALOG_JSON: &str = include_str!("cc-switch-proxy-provider-catalog.json");
  
@@ -52,15 +52,20 @@ index fb9edeb..a3882a5 100644
 +struct RunConfig {
 +    listen: SocketAddr,
 +    provider_id: String,
++    provider_source: String,
 +    model: Option<String>,
++    model_source: Option<String>,
 +    base_url: Option<String>,
++    base_url_source: Option<String>,
 +    api_key: Option<String>,
++    api_key_source: Option<String>,
++    verbose: bool,
 +}
 +
  #[derive(Debug, Serialize)]
  #[serde(rename_all = "camelCase")]
  struct VersionReport {
-@@ -60,7 +102,8 @@ struct ReasoningInfo {
+@@ -60,7 +107,8 @@ struct ReasoningInfo {
      codex_config_key: &'static str,
  }
  
@@ -70,7 +75,7 @@ index fb9edeb..a3882a5 100644
      let args: Vec<String> = env::args().skip(1).collect();
  
      if has_flag(&args, "--help") || has_flag(&args, "-h") {
-@@ -84,11 +127,10 @@ fn main() {
+@@ -84,11 +132,10 @@ fn main() {
          return;
      }
  
@@ -86,7 +91,7 @@ index fb9edeb..a3882a5 100644
  }
  
  fn has_flag(args: &[String], flag: &str) -> bool {
-@@ -107,7 +149,7 @@ fn version_report() -> Result<VersionReport, String> {
+@@ -107,7 +154,7 @@ fn version_report() -> Result<VersionReport, String> {
              name: "cc-switch-proxy",
              version: PROXY_VERSION,
              clients: &["codex"],
@@ -95,22 +100,22 @@ index fb9edeb..a3882a5 100644
          },
          client: ClientInfo {
              codex: CodexClientInfo {
-@@ -166,8 +208,13 @@ fn print_help() {
+@@ -166,8 +213,13 @@ fn print_help() {
      println!();
      println!("Usage:");
      println!("  cc-switch-proxy --version [--json]");
-+    println!("  cc-switch-proxy --listen 127.0.0.1:0 --provider <id> [--model <id>]");
++    println!("  cc-switch-proxy [-v|--verbose] --listen 127.0.0.1:0 --provider <id> [--model <id>] [--base-url <url>]");
      println!();
 -    println!("The current target is a bootstrap binary. Proxy runtime startup will be wired in a later patch.");
 +    println!("Environment:");
-+    println!("  CC_SWITCH_PROXY_PROVIDER");
-+    println!("  CC_SWITCH_PROXY_MODEL");
-+    println!("  CC_SWITCH_PROXY_BASE_URL");
-+    println!("  CC_SWITCH_PROXY_API_KEY");
++    println!("  CC_SWITCH_PROXY_PROVIDER  (alias: CC_SWITCH_PROVIDER)");
++    println!("  CC_SWITCH_PROXY_MODEL     (alias: CC_SWITCH_MODEL)");
++    println!("  CC_SWITCH_PROXY_BASE_URL  (alias: CC_SWITCH_BASE_URL)");
++    println!("  CC_SWITCH_PROXY_API_KEY   (alias: CC_SWITCH_API_KEY)");
  }
  
  fn provider_catalog() -> Result<Value, String> {
-@@ -182,3 +229,165 @@ fn provider_catalog() -> Result<Value, String> {
+@@ -182,3 +234,326 @@ fn provider_catalog() -> Result<Value, String> {
      }
      Ok(catalog)
  }
@@ -126,6 +131,7 @@ index fb9edeb..a3882a5 100644
 +
 +async fn run_proxy(args: &[String]) -> Result<(), String> {
 +    let run_config = parse_run_config(args)?;
++    init_logging(run_config.verbose);
 +    let catalog = provider_catalog_typed()?;
 +    let catalog_provider = catalog
 +        .providers
@@ -134,6 +140,7 @@ index fb9edeb..a3882a5 100644
 +        .ok_or_else(|| format!("unknown provider id: {}", run_config.provider_id))?;
 +
 +    let provider = build_provider(catalog_provider, &run_config)?;
++    log_provider_config(catalog_provider, &run_config, &provider);
 +    let db = Arc::new(Database::memory().map_err(|error| error.to_string())?);
 +    db.save_provider("codex", &provider)
 +        .map_err(|error| format!("failed to save provider: {error}"))?;
@@ -175,31 +182,63 @@ index fb9edeb..a3882a5 100644
 +}
 +
 +fn parse_run_config(args: &[String]) -> Result<RunConfig, String> {
-+    let listen = parse_option(args, "--listen")
++    let listen = parse_option_with_source(args, "--listen")
++        .map(|(value, _source)| value)
 +        .unwrap_or_else(|| "127.0.0.1:0".to_string())
 +        .parse::<SocketAddr>()
 +        .map_err(|error| format!("invalid --listen address: {error}"))?;
-+    let provider_id = parse_option(args, "--provider")
-+        .or_else(|| env::var("CC_SWITCH_PROXY_PROVIDER").ok())
-+        .ok_or("missing --provider or CC_SWITCH_PROXY_PROVIDER")?;
++    let (provider_id, provider_source) = parse_option_with_source(args, "--provider")
++        .or_else(|| env_var_with_source(&["CC_SWITCH_PROXY_PROVIDER", "CC_SWITCH_PROVIDER"]))
++        .ok_or("missing --provider, CC_SWITCH_PROXY_PROVIDER, or CC_SWITCH_PROVIDER")?;
++    let (model, model_source) = optional_value_with_source(
++        parse_option_with_source(args, "--model")
++            .or_else(|| env_var_with_source(&["CC_SWITCH_PROXY_MODEL", "CC_SWITCH_MODEL"])),
++    );
++    let (base_url, base_url_source) = optional_value_with_source(
++        parse_option_with_source(args, "--base-url").or_else(|| {
++            env_var_with_source(&["CC_SWITCH_PROXY_BASE_URL", "CC_SWITCH_BASE_URL"])
++        }),
++    );
++    let (api_key, api_key_source) = optional_value_with_source(env_var_with_source(&[
++        "CC_SWITCH_PROXY_API_KEY",
++        "CC_SWITCH_API_KEY",
++    ]));
 +
 +    Ok(RunConfig {
 +        listen,
 +        provider_id,
-+        model: parse_option(args, "--model").or_else(|| env::var("CC_SWITCH_PROXY_MODEL").ok()),
-+        base_url: parse_option(args, "--base-url")
-+            .or_else(|| env::var("CC_SWITCH_PROXY_BASE_URL").ok()),
-+        api_key: env::var("CC_SWITCH_PROXY_API_KEY")
-+            .ok()
-+            .map(|value| value.trim().to_string())
-+            .filter(|value| !value.is_empty()),
++        provider_source,
++        model,
++        model_source,
++        base_url,
++        base_url_source,
++        api_key,
++        api_key_source,
++        verbose: has_flag(args, "-v") || has_flag(args, "--verbose"),
 +    })
 +}
 +
-+fn parse_option(args: &[String], name: &str) -> Option<String> {
++fn parse_option_with_source(args: &[String], name: &str) -> Option<(String, String)> {
 +    args.windows(2)
 +        .find(|window| window[0] == name)
-+        .map(|window| window[1].clone())
++        .map(|window| (window[1].clone(), name.to_string()))
++}
++
++fn env_var_with_source(names: &[&str]) -> Option<(String, String)> {
++    names.iter().find_map(|name| {
++        env::var(name)
++            .ok()
++            .map(|value| value.trim().to_string())
++            .filter(|value| !value.is_empty())
++            .map(|value| (value, (*name).to_string()))
++    })
++}
++
++fn optional_value_with_source(value: Option<(String, String)>) -> (Option<String>, Option<String>) {
++    match value {
++        Some((value, source)) => (Some(value), Some(source)),
++        None => (None, None),
++    }
 +}
 +
 +fn build_provider(
@@ -276,6 +315,133 @@ index fb9edeb..a3882a5 100644
 +        in_failover_queue: false,
 +    })
 +}
++
++struct StderrLogger;
++
++static STDERR_LOGGER: StderrLogger = StderrLogger;
++
++impl log::Log for StderrLogger {
++    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
++        metadata.level() <= log::max_level()
++    }
++
++    fn log(&self, record: &log::Record<'_>) {
++        if self.enabled(record.metadata()) {
++            eprintln!("[{}] {}", record.level(), record.args());
++        }
++    }
++
++    fn flush(&self) {}
++}
++
++fn init_logging(verbose: bool) {
++    let level = if verbose {
++        log::LevelFilter::Debug
++    } else {
++        log::LevelFilter::Warn
++    };
++    if log::set_logger(&STDERR_LOGGER).is_ok() {
++        log::set_max_level(level);
++    } else {
++        log::set_max_level(level);
++    }
++}
++
++fn log_provider_config(
++    catalog_provider: &CatalogProvider,
++    run_config: &RunConfig,
++    provider: &Provider,
++) {
++    let base_url = provider
++        .settings_config
++        .get("base_url")
++        .or_else(|| provider.settings_config.get("baseURL"))
++        .and_then(Value::as_str)
++        .unwrap_or("<missing>");
++    let model = provider
++        .settings_config
++        .get("model")
++        .and_then(Value::as_str)
++        .unwrap_or("<missing>");
++    log::info!(
++        "cc-switch-proxy config: provider_id={}, provider_name={}, provider_source={}, model={}, model_source={}, base_url={}, base_url_source={}, api_format={}, api_key_source={}",
++        provider.id,
++        provider.name,
++        run_config.provider_source,
++        model,
++        run_config.model_source.as_deref().unwrap_or("provider default"),
++        mask_url(base_url),
++        run_config
++            .base_url_source
++            .as_deref()
++            .unwrap_or("provider default"),
++        catalog_provider.api_format,
++        run_config.api_key_source.as_deref().unwrap_or("unset"),
++    );
++    log::debug!(
++        "cc-switch-proxy provider settings: {}",
++        serde_json::to_string(&mask_sensitive_value(&provider.settings_config))
++            .unwrap_or_else(|_| "<unserializable>".to_string())
++    );
++}
++
++fn mask_sensitive_value(value: &Value) -> Value {
++    match value {
++        Value::Object(map) => Value::Object(
++            map.iter()
++                .map(|(key, value)| {
++                    let masked = if is_sensitive_key(key) {
++                        Value::String(mask_secret_value(value))
++                    } else {
++                        mask_sensitive_value(value)
++                    };
++                    (key.clone(), masked)
++                })
++                .collect(),
++        ),
++        Value::Array(values) => Value::Array(values.iter().map(mask_sensitive_value).collect()),
++        _ => value.clone(),
++    }
++}
++
++fn is_sensitive_key(key: &str) -> bool {
++    let key = key.to_ascii_lowercase();
++    key.contains("key")
++        || key.contains("token")
++        || key.contains("secret")
++        || key.contains("password")
++        || key.contains("credential")
++        || key == "auth"
++}
++
++fn mask_secret_value(value: &Value) -> String {
++    value
++        .as_str()
++        .map(mask_secret)
++        .unwrap_or_else(|| "***".to_string())
++}
++
++fn mask_secret(secret: &str) -> String {
++    let chars: Vec<char> = secret.chars().collect();
++    if chars.len() <= 8 {
++        return "***".to_string();
++    }
++    let prefix: String = chars.iter().take(4).collect();
++    let suffix: String = chars.iter().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
++    format!("{prefix}...{suffix}")
++}
++
++fn mask_url(url_str: &str) -> String {
++    match url::Url::parse(url_str) {
++        Ok(mut url) => {
++            let _ = url.set_username("");
++            let _ = url.set_password(None);
++            url.set_query(None);
++            url.to_string().trim_end_matches('/').to_string()
++        }
++        Err(_) => url_str.to_string(),
++    }
++}
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
 index 62f1344..bfa3c19 100644
 --- a/src-tauri/src/lib.rs
@@ -298,6 +464,32 @@ index 62f1344..bfa3c19 100644
  pub use services::{
      skill::{migrate_skills_to_ssot, ImportSkillSelection},
      ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
+diff --git a/src-tauri/src/proxy/forwarder.rs b/src-tauri/src/proxy/forwarder.rs
+index 981dc17..6238ba9 100644
+--- a/src-tauri/src/proxy/forwarder.rs
++++ b/src-tauri/src/proxy/forwarder.rs
+@@ -1155,6 +1155,21 @@ impl RequestForwarder {
+         } else {
+             adapter.build_url(&base_url, &effective_endpoint)
+         };
++        log::debug!(
++            "[{}] forwarding upstream request: provider_id={}, provider_name={}, adapter={}, method={}, endpoint={}, effective_endpoint={}, base_url={}, url={}, api_format={}, transform={}, codex_responses_to_chat={}",
++            app_type.as_str(),
++            provider.id,
++            provider.name,
++            adapter.name(),
++            method,
++            endpoint,
++            effective_endpoint,
++            crate::proxy::http_client::mask_url(&base_url),
++            crate::proxy::http_client::mask_url(&url),
++            resolved_claude_api_format.as_deref().unwrap_or("n/a"),
++            needs_transform,
++            codex_responses_to_chat,
++        );
+ 
+         // 转换请求体（如果需要）
+         let request_body = if codex_responses_to_chat {
 diff --git a/src-tauri/src/proxy/mod.rs b/src-tauri/src/proxy/mod.rs
 index 6dd7bd0..fde88c9 100644
 --- a/src-tauri/src/proxy/mod.rs
