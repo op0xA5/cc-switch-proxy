@@ -42,13 +42,13 @@ Target binary:
 cc-switch-proxy
 ```
 
-Expected long-term arguments:
+Current first-target arguments:
 
 ```text
 --listen 127.0.0.1:0
---client codex
 --provider <provider-id>
 --model <model-id>
+--base-url <url>
 --json
 --version
 ```
@@ -59,7 +59,10 @@ listener starts. Upstream currently has code paths that store the configured
 port, so the proxy integration patch must ensure `listener.local_addr()` is
 used when `0` is configured.
 
-`--client` means the local protocol exposed to the host/client. First value:
+`--client` is not exposed yet. The current binary is Codex-only and always
+serves Codex-compatible OpenAI Responses endpoints. If multiple local clients
+are needed later, `--client` should mean the local protocol exposed to the
+host/client. First value:
 
 - `codex`: expose Codex-compatible OpenAI Responses endpoints.
 
@@ -79,6 +82,7 @@ configuration should prefer provider defaults.
 Keep environment variables small and provider-oriented:
 
 ```text
+CC_SWITCH_PROXY_PROVIDER
 CC_SWITCH_PROXY_API_KEY
 CC_SWITCH_PROXY_BASE_URL
 CC_SWITCH_PROXY_MODEL
@@ -86,12 +90,17 @@ CC_SWITCH_PROXY_MODEL
 
 Rules:
 
+- `CC_SWITCH_PROXY_PROVIDER` is an environment fallback for `--provider`.
 - Cloud providers generally require `CC_SWITCH_PROXY_API_KEY`.
 - Local or self-hosted OpenAI-compatible providers may not require an API key.
   If no API key is set, the proxy should omit the upstream `Authorization`
   header instead of sending an empty bearer token.
 - `CC_SWITCH_PROXY_BASE_URL` overrides the provider preset base URL.
 - `CC_SWITCH_PROXY_MODEL` overrides the model selected from CLI/preset.
+- The first implementation maps `CC_SWITCH_PROXY_API_KEY` into the generic
+  fields upstream adapters already read: `apiKey`, `api_key`, and common
+  `env` names such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `GEMINI_API_KEY`, and `OPENROUTER_API_KEY`.
 
 Do not add provider-specific environment variables until a concrete provider
 requires them. More exposed knobs make host integration harder.
@@ -132,27 +141,30 @@ traditional version string. It should eventually include:
   "reasoning": {
     "canonicalValues": ["off", "minimal", "low", "medium", "high", "xhigh"]
   },
-  "providers": [
-    {
-      "id": "deepseek",
-      "name": "DeepSeek",
-      "apiFormat": "openai_chat",
-      "defaultModel": "deepseek-v4-flash",
-      "models": [
-        {
-          "id": "deepseek-v4-flash",
-          "displayName": "DeepSeek V4 Flash",
-          "contextWindow": 1000000,
-          "reasoning": {
-            "kind": "effort",
-            "default": "high",
-            "options": ["low", "medium", "high", "xhigh"],
-            "effectiveLevel": true
+  "providerCatalog": {
+    "providerCount": 51,
+    "providers": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "apiFormat": "openai_chat",
+        "defaultModel": "deepseek-v4-flash",
+        "models": [
+          {
+            "id": "deepseek-v4-flash",
+            "displayName": "DeepSeek V4 Flash",
+            "contextWindow": 1000000,
+            "reasoning": {
+              "kind": "effort",
+              "default": "high",
+              "options": ["low", "medium", "high", "xhigh"],
+              "effectiveLevel": true
+            }
           }
-        }
-      ]
-    }
-  ]
+        ]
+      }
+    ]
+  }
 }
 ```
 
@@ -236,6 +248,23 @@ The proxy server itself does not expose a general Codex `/v1/models` route.
 For this project, the host should use `--version --json` capability metadata to
 render provider/model choices. Do not rely on Codex calling the proxy's
 `/v1/models` endpoint for discovery.
+
+## Current Implementation Status
+
+The first real binary target is implemented as upstream `src-tauri` binary
+target `cc-switch-proxy` through patches. Current behavior:
+
+- `--version --json` returns schema/version/client/reasoning metadata and a
+  generated `providerCatalog`.
+- Normal startup accepts `--listen`, `--provider`, `--model`, and `--base-url`,
+  plus the `CC_SWITCH_PROXY_*` environment fallbacks documented above.
+- The binary builds an in-memory provider database, sets the active Codex
+  target, starts upstream `ProxyServer`, prints one startup JSON line with the
+  actual bound port, then stays alive until the host terminates the process.
+- `ProxyServer::start()` is patched to report `listener.local_addr()`, so
+  `--listen 127.0.0.1:0` can be used safely by an embedding host.
+- The generated binary has been verified to start with `--provider deepseek`
+  and return `healthy` from `/health`.
 
 ## Local Providers
 

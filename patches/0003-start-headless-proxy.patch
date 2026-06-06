@@ -1,0 +1,367 @@
+diff --git a/src-tauri/src/bin/cc-switch-proxy.rs b/src-tauri/src/bin/cc-switch-proxy.rs
+index fb9edeb..a3882a5 100644
+--- a/src-tauri/src/bin/cc-switch-proxy.rs
++++ b/src-tauri/src/bin/cc-switch-proxy.rs
+@@ -1,6 +1,10 @@
+-use serde::Serialize;
+-use serde_json::Value;
++use cc_switch_lib::proxy::{ProxyConfig, ProxyServer};
++use cc_switch_lib::{CodexChatReasoningConfig, Database, Provider, ProviderMeta};
++use serde::{Deserialize, Serialize};
++use serde_json::{json, Value};
+ use std::env;
++use std::net::SocketAddr;
++use std::sync::Arc;
+ 
+ const PROXY_VERSION: &str = "0.1.0";
+ const CC_SWITCH_VERSION: &str = env!("CARGO_PKG_VERSION");
+@@ -9,6 +13,44 @@ const BUILD_COMMIT: Option<&str> = option_env!("CC_SWITCH_PROXY_GIT_COMMIT");
+ 
+ const PROVIDER_CATALOG_JSON: &str = include_str!("cc-switch-proxy-provider-catalog.json");
+ 
++#[derive(Debug, Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProviderCatalog {
++    provider_count: usize,
++    providers: Vec<CatalogProvider>,
++}
++
++#[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct CatalogProvider {
++    id: String,
++    name: String,
++    category: Option<String>,
++    api_format: String,
++    base_url: Option<String>,
++    default_model: Option<String>,
++    models: Vec<CatalogModel>,
++    cc_switch_reasoning: Option<CodexChatReasoningConfig>,
++}
++
++#[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct CatalogModel {
++    id: String,
++    display_name: Option<String>,
++    context_window: Option<u64>,
++    reasoning: Option<Value>,
++}
++
++#[derive(Debug)]
++struct RunConfig {
++    listen: SocketAddr,
++    provider_id: String,
++    model: Option<String>,
++    base_url: Option<String>,
++    api_key: Option<String>,
++}
++
+ #[derive(Debug, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ struct VersionReport {
+@@ -60,7 +102,8 @@ struct ReasoningInfo {
+     codex_config_key: &'static str,
+ }
+ 
+-fn main() {
++#[tokio::main]
++async fn main() {
+     let args: Vec<String> = env::args().skip(1).collect();
+ 
+     if has_flag(&args, "--help") || has_flag(&args, "-h") {
+@@ -84,11 +127,10 @@ fn main() {
+         return;
+     }
+ 
+-    eprintln!(
+-        "cc-switch-proxy bootstrap target compiled, but proxy runtime startup is not implemented yet."
+-    );
+-    eprintln!("Run `cc-switch-proxy --version --json` to inspect the current capability schema.");
+-    std::process::exit(2);
++    if let Err(error) = run_proxy(&args).await {
++        eprintln!("{error}");
++        std::process::exit(1);
++    }
+ }
+ 
+ fn has_flag(args: &[String], flag: &str) -> bool {
+@@ -107,7 +149,7 @@ fn version_report() -> Result<VersionReport, String> {
+             name: "cc-switch-proxy",
+             version: PROXY_VERSION,
+             clients: &["codex"],
+-            status: "bootstrap",
++            status: "headless_proxy",
+         },
+         client: ClientInfo {
+             codex: CodexClientInfo {
+@@ -166,8 +208,13 @@ fn print_help() {
+     println!();
+     println!("Usage:");
+     println!("  cc-switch-proxy --version [--json]");
++    println!("  cc-switch-proxy --listen 127.0.0.1:0 --provider <id> [--model <id>]");
+     println!();
+-    println!("The current target is a bootstrap binary. Proxy runtime startup will be wired in a later patch.");
++    println!("Environment:");
++    println!("  CC_SWITCH_PROXY_PROVIDER");
++    println!("  CC_SWITCH_PROXY_MODEL");
++    println!("  CC_SWITCH_PROXY_BASE_URL");
++    println!("  CC_SWITCH_PROXY_API_KEY");
+ }
+ 
+ fn provider_catalog() -> Result<Value, String> {
+@@ -182,3 +229,165 @@ fn provider_catalog() -> Result<Value, String> {
+     }
+     Ok(catalog)
+ }
++
++fn provider_catalog_typed() -> Result<ProviderCatalog, String> {
++    let catalog: ProviderCatalog = serde_json::from_str(PROVIDER_CATALOG_JSON)
++        .map_err(|error| format!("failed to parse provider catalog JSON: {error}"))?;
++    if catalog.provider_count == 0 || catalog.providers.is_empty() {
++        return Err("provider catalog is empty".to_string());
++    }
++    Ok(catalog)
++}
++
++async fn run_proxy(args: &[String]) -> Result<(), String> {
++    let run_config = parse_run_config(args)?;
++    let catalog = provider_catalog_typed()?;
++    let catalog_provider = catalog
++        .providers
++        .iter()
++        .find(|provider| provider.id == run_config.provider_id)
++        .ok_or_else(|| format!("unknown provider id: {}", run_config.provider_id))?;
++
++    let provider = build_provider(catalog_provider, &run_config)?;
++    let db = Arc::new(Database::memory().map_err(|error| error.to_string())?);
++    db.save_provider("codex", &provider)
++        .map_err(|error| format!("failed to save provider: {error}"))?;
++    db.set_current_provider("codex", &provider.id)
++        .map_err(|error| format!("failed to set current provider: {error}"))?;
++
++    let proxy_config = ProxyConfig {
++        listen_address: run_config.listen.ip().to_string(),
++        listen_port: run_config.listen.port(),
++        ..ProxyConfig::default()
++    };
++    let server = ProxyServer::new(proxy_config, db, None);
++    server
++        .set_active_target("codex", &provider.id, &provider.name)
++        .await;
++    let info = server
++        .start()
++        .await
++        .map_err(|error| format!("failed to start proxy: {error}"))?;
++
++    println!(
++        "{}",
++        serde_json::to_string(&json!({
++            "status": "listening",
++            "client": "codex",
++            "provider": provider.id,
++            "model": provider.settings_config.get("model").and_then(Value::as_str),
++            "address": info.address,
++            "port": info.port,
++            "baseUrl": format!("http://{}:{}/v1", info.address, info.port),
++            "healthUrl": format!("http://{}:{}/health", info.address, info.port),
++        }))
++        .map_err(|error| format!("failed to serialize startup info: {error}"))?
++    );
++
++    let _server = server;
++    let _: () = std::future::pending().await;
++    Ok(())
++}
++
++fn parse_run_config(args: &[String]) -> Result<RunConfig, String> {
++    let listen = parse_option(args, "--listen")
++        .unwrap_or_else(|| "127.0.0.1:0".to_string())
++        .parse::<SocketAddr>()
++        .map_err(|error| format!("invalid --listen address: {error}"))?;
++    let provider_id = parse_option(args, "--provider")
++        .or_else(|| env::var("CC_SWITCH_PROXY_PROVIDER").ok())
++        .ok_or("missing --provider or CC_SWITCH_PROXY_PROVIDER")?;
++
++    Ok(RunConfig {
++        listen,
++        provider_id,
++        model: parse_option(args, "--model").or_else(|| env::var("CC_SWITCH_PROXY_MODEL").ok()),
++        base_url: parse_option(args, "--base-url")
++            .or_else(|| env::var("CC_SWITCH_PROXY_BASE_URL").ok()),
++        api_key: env::var("CC_SWITCH_PROXY_API_KEY")
++            .ok()
++            .map(|value| value.trim().to_string())
++            .filter(|value| !value.is_empty()),
++    })
++}
++
++fn parse_option(args: &[String], name: &str) -> Option<String> {
++    args.windows(2)
++        .find(|window| window[0] == name)
++        .map(|window| window[1].clone())
++}
++
++fn build_provider(
++    catalog_provider: &CatalogProvider,
++    run_config: &RunConfig,
++) -> Result<Provider, String> {
++    let base_url = run_config
++        .base_url
++        .clone()
++        .or_else(|| catalog_provider.base_url.clone())
++        .ok_or_else(|| {
++            format!(
++                "provider {} has no baseUrl; pass --base-url or CC_SWITCH_PROXY_BASE_URL",
++                catalog_provider.id
++            )
++        })?;
++    let model = run_config
++        .model
++        .clone()
++        .or_else(|| catalog_provider.default_model.clone())
++        .or_else(|| catalog_provider.models.first().map(|model| model.id.clone()))
++        .ok_or_else(|| {
++            format!(
++                "provider {} has no default model; pass --model or CC_SWITCH_PROXY_MODEL",
++                catalog_provider.id
++            )
++        })?;
++
++    let mut settings_config = json!({
++        "base_url": base_url,
++        "baseURL": base_url,
++        "model": model,
++        "apiFormat": catalog_provider.api_format,
++        "api_format": catalog_provider.api_format,
++        "modelCatalog": {
++            "models": catalog_provider.models.iter().map(|model| {
++                json!({
++                    "model": model.id,
++                    "displayName": model.display_name,
++                    "contextWindow": model.context_window,
++                    "reasoning": model.reasoning,
++                })
++            }).collect::<Vec<_>>()
++        }
++    });
++
++    if let Some(api_key) = &run_config.api_key {
++        settings_config["apiKey"] = json!(api_key);
++        settings_config["api_key"] = json!(api_key);
++        settings_config["env"] = json!({
++            "ANTHROPIC_API_KEY": api_key,
++            "GEMINI_API_KEY": api_key,
++            "OPENAI_API_KEY": api_key,
++            "OPENROUTER_API_KEY": api_key,
++        });
++    }
++
++    Ok(Provider {
++        id: catalog_provider.id.clone(),
++        name: catalog_provider.name.clone(),
++        settings_config,
++        website_url: None,
++        category: catalog_provider.category.clone(),
++        created_at: None,
++        sort_index: None,
++        notes: None,
++        meta: Some(ProviderMeta {
++            api_format: Some(catalog_provider.api_format.clone()),
++            codex_chat_reasoning: catalog_provider.cc_switch_reasoning.clone(),
++            ..ProviderMeta::default()
++        }),
++        icon: None,
++        icon_color: None,
++        in_failover_queue: false,
++    })
++}
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 62f1344..bfa3c19 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -26,7 +26,7 @@ mod prompt;
+ mod prompt_files;
+ mod provider;
+ mod provider_defaults;
+-mod proxy;
++pub mod proxy;
+ mod services;
+ mod session_manager;
+ mod settings;
+@@ -50,7 +50,7 @@ pub use mcp::{
+     sync_enabled_to_codex, sync_enabled_to_gemini, sync_single_server_to_claude,
+     sync_single_server_to_codex, sync_single_server_to_gemini,
+ };
+-pub use provider::{Provider, ProviderMeta};
++pub use provider::{CodexChatReasoningConfig, Provider, ProviderMeta};
+ pub use services::{
+     skill::{migrate_skills_to_ssot, ImportSkillSelection},
+     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
+diff --git a/src-tauri/src/proxy/mod.rs b/src-tauri/src/proxy/mod.rs
+index 6dd7bd0..fde88c9 100644
+--- a/src-tauri/src/proxy/mod.rs
++++ b/src-tauri/src/proxy/mod.rs
+@@ -24,7 +24,7 @@ pub mod provider_router;
+ pub mod providers;
+ pub mod response_handler;
+ pub mod response_processor;
+-pub(crate) mod server;
++pub mod server;
+ pub mod session;
+ pub(crate) mod sse;
+ pub(crate) mod switch_lock;
+@@ -46,6 +46,8 @@ pub use provider_router::ProviderRouter;
+ #[allow(unused_imports)]
+ pub use response_handler::{NonStreamHandler, ResponseType, StreamHandler};
+ #[allow(unused_imports)]
++pub use server::ProxyServer;
++#[allow(unused_imports)]
+ pub use session::{
+     extract_session_id, ClientFormat, ProxySession, SessionIdResult, SessionIdSource,
+ };
+diff --git a/src-tauri/src/proxy/server.rs b/src-tauri/src/proxy/server.rs
+index b4c551e..2d3de78 100644
+--- a/src-tauri/src/proxy/server.rs
++++ b/src-tauri/src/proxy/server.rs
+@@ -113,10 +113,16 @@ impl ProxyServer {
+             .await
+             .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
+ 
+-        log::info!("[{}] 代理服务器启动于 {addr}", log_srv::STARTED);
++        let local_addr = listener
++            .local_addr()
++            .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
++        let bound_address = local_addr.ip().to_string();
++        let bound_port = local_addr.port();
++
++        log::info!("[{}] 代理服务器启动于 {local_addr}", log_srv::STARTED);
+ 
+         // 更新全局代理端口，用于系统代理检测
+-        crate::proxy::http_client::set_proxy_port(self.config.listen_port);
++        crate::proxy::http_client::set_proxy_port(bound_port);
+ 
+         // 保存关闭句柄
+         *self.shutdown_tx.write().await = Some(shutdown_tx);
+@@ -124,8 +130,8 @@ impl ProxyServer {
+         // 更新状态
+         let mut status = self.state.status.write().await;
+         status.running = true;
+-        status.address = self.config.listen_address.clone();
+-        status.port = self.config.listen_port;
++        status.address = bound_address.clone();
++        status.port = bound_port;
+         drop(status);
+ 
+         // 记录启动时间
+@@ -212,8 +218,8 @@ impl ProxyServer {
+         *self.server_handle.write().await = Some(handle);
+ 
+         Ok(ProxyServerInfo {
+-            address: self.config.listen_address.clone(),
+-            port: self.config.listen_port,
++            address: bound_address,
++            port: bound_port,
+             started_at: chrono::Utc::now().to_rfc3339(),
+         })
+     }
