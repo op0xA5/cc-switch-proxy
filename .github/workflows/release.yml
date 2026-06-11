@@ -1,0 +1,205 @@
+name: Release cc-switch-proxy
+
+on:
+  workflow_dispatch:
+    inputs:
+      cc_switch_version:
+        description: "cc-switch git tag, for example v3.16.1. Leave empty to use Makefile CC_SWITCH_VERSION."
+        required: false
+        default: ""
+      draft:
+        description: "Create or update the release as a draft."
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark the release as a prerelease."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - name: linux-arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: macos-arm64
+            runner: macos-14
+            target: aarch64-apple-darwin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          INPUT_CC_SWITCH_VERSION: ${{ inputs.cc_switch_version }}
+        run: |
+          set -euo pipefail
+          cc_switch_version="${INPUT_CC_SWITCH_VERSION}"
+          if [ -z "$cc_switch_version" ]; then
+            cc_switch_version="$(make print-version)"
+          fi
+          proxy_version="${cc_switch_version#v}"
+          echo "CC_SWITCH_VERSION=${cc_switch_version}" >> "$GITHUB_ENV"
+          echo "PROXY_VERSION=${proxy_version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=cc-switch-proxy-${cc_switch_version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=cc-switch-proxy ${cc_switch_version}" >> "$GITHUB_ENV"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+          rustc -V
+          cargo -V
+          node -v
+
+      - name: Build package
+        shell: bash
+        run: |
+          set -euo pipefail
+          make package-target \
+            CC_SWITCH_VERSION="${CC_SWITCH_VERSION}" \
+            PROXY_VERSION="${PROXY_VERSION}" \
+            TARGET_TRIPLE="${{ matrix.target }}"
+          archive="$(find dist -maxdepth 1 -type f -name '*.tar.gz' | head -n 1)"
+          mv "$archive" "dist/cc-switch-proxy-${PROXY_VERSION}-${{ matrix.name }}.tar.gz"
+
+      - name: Verify packaged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find dist -maxdepth 1 -type f -name '*.tar.gz' | head -n 1)"
+          mkdir -p verify
+          tar -xzf "$archive" -C verify
+          binary="$(find verify -type f -name cc-switch-proxy | head -n 1)"
+          if [ -z "$binary" ]; then
+            echo "cc-switch-proxy binary not found in $archive" >&2
+            exit 2
+          fi
+          "$binary" --version
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc-switch-proxy-${{ matrix.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    needs: build
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          INPUT_CC_SWITCH_VERSION: ${{ inputs.cc_switch_version }}
+        run: |
+          set -euo pipefail
+          cc_switch_version="${INPUT_CC_SWITCH_VERSION}"
+          if [ -z "$cc_switch_version" ]; then
+            cc_switch_version="$(make print-version)"
+          fi
+          echo "CC_SWITCH_VERSION=${cc_switch_version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=cc-switch-proxy-${cc_switch_version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=cc-switch-proxy ${cc_switch_version}" >> "$GITHUB_ENV"
+
+      - name: Download packages
+        uses: actions/download-artifact@v5
+        with:
+          path: release-artifacts
+
+      - name: Prepare release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find release-artifacts -type f -name '*.tar.gz' -exec cp '{}' dist/ \;
+          test "$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l | tr -d ' ')" = "3"
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          {
+            echo "${RELEASE_TITLE}"
+            echo
+            echo "Upstream cc-switch version: ${CC_SWITCH_VERSION}"
+            echo
+            echo "Artifacts:"
+            for archive in dist/*.tar.gz; do
+              echo "- $(basename "$archive")"
+            done
+            echo "- SHA256SUMS.txt"
+          } > release-notes.md
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          draft_flag=()
+          prerelease_flag=()
+          if [ "$DRAFT" = "true" ]; then
+            draft_flag=(--draft)
+          fi
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS.txt --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file release-notes.md \
+              "${draft_flag[@]}" \
+              "${prerelease_flag[@]}"
+          else
+            gh release create "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS.txt \
+              --title "$RELEASE_TITLE" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA" \
+              "${draft_flag[@]}" \
+              "${prerelease_flag[@]}"
+          fi
