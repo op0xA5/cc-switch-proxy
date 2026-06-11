@@ -15,6 +15,18 @@ make github-release RELEASE_TARGETS="<target> <target> ..." RELEASE_TAG=<tag>
 ```
 
 `package-target` writes `dist/cc-switch-proxy-<proxy-version>-<target>.tar.gz`.
+The archive is install-prefix friendly:
+
+```text
+bin/cc-switch-proxy
+lib/share/cc-switch/BUILDINFO.txt
+lib/share/cc-switch/CC-SWITCH-LICENSE
+lib/share/cc-switch/README.txt
+```
+
+For example, extracting to `/usr/local` installs the executable at
+`/usr/local/bin/cc-switch-proxy` and metadata at
+`/usr/local/lib/share/cc-switch`.
 
 `github-release` creates a GitHub Release if the tag does not exist, or uploads
 archives to an existing release with `--clobber`.

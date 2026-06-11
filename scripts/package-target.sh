@@ -18,31 +18,33 @@ if [ ! -f "$binary" ]; then
 fi
 
 archive_base="cc-switch-proxy-${proxy_version}-${target_triple}"
-work_dir="${dist_dir}/${archive_base}"
+work_dir="${dist_dir}/.package-${archive_base}"
 archive_path="${dist_dir}/${archive_base}.tar.gz"
+bin_dir="${work_dir}/bin"
+share_dir="${work_dir}/lib/share/cc-switch"
 
 rm -rf "$work_dir"
-mkdir -p "$work_dir" "$dist_dir"
+mkdir -p "$bin_dir" "$share_dir" "$dist_dir"
 
 case "$target_triple" in
   *windows*) out_name="cc-switch-proxy.exe" ;;
   *) out_name="cc-switch-proxy" ;;
 esac
 
-cp "$binary" "${work_dir}/${out_name}"
-chmod 0755 "${work_dir}/${out_name}" 2>/dev/null || true
+cp "$binary" "${bin_dir}/${out_name}"
+chmod 0755 "${bin_dir}/${out_name}" 2>/dev/null || true
 
-cat > "${work_dir}/README.txt" <<EOF
+cat > "${share_dir}/README.txt" <<EOF
 cc-switch-proxy ${proxy_version}
 Built from cc-switch ${cc_switch_version}
 Target: ${target_triple}
 
 Usage:
-  ./cc-switch-proxy --version --json
-  ./cc-switch-proxy -v --listen 127.0.0.1:0 --provider <provider-id>
+  cc-switch-proxy --version --json
+  cc-switch-proxy -v --listen 127.0.0.1:0 --provider <provider-id>
 EOF
 
-cat > "${work_dir}/BUILDINFO.txt" <<EOF
+cat > "${share_dir}/BUILDINFO.txt" <<EOF
 proxy_version=${proxy_version}
 cc_switch_version=${cc_switch_version}
 target_triple=${target_triple}
@@ -50,10 +52,10 @@ built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 
 if [ -f cc-switch/LICENSE ]; then
-  cp cc-switch/LICENSE "${work_dir}/CC-SWITCH-LICENSE"
+  cp cc-switch/LICENSE "${share_dir}/CC-SWITCH-LICENSE"
 fi
 
-tar -C "$dist_dir" -czf "$archive_path" "$archive_base"
+tar -C "$work_dir" -czf "$archive_path" bin lib
 rm -rf "$work_dir"
 
 echo "$archive_path"
